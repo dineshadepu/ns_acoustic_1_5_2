@@ -1,0 +1,362 @@
+[project]
+name = "absorb"
+version = "0.1.0"
+authors = []
+acodyn_version = "0.3.0"
+
+# The mesh (or meshes) is defined here.
+[mesh.first]
+# In this case, we are loading the mesh from a Gmsh file, where the boundary surfaces are marked as physical surfaces
+# in the gmsh file
+path = "model.msh"
+cell = "triangle"
+volumes = ["main"]
+scale = "1 um"
+
+# Here, the non-dimensionalization constants are defined, based on a characterisitic velocity, pressure, density and
+# length scale.
+[dimensions]
+velocity = "1 mm s^-1"
+pressure = "100.0 kPa"
+density = "998.2 kg m^-3"
+length = "1 um"
+
+# Here, we define the solver.
+# Since we want to use a locally defined solver, we need to specify the path to the solver explicitly.
+[solver]
+name = "comp_navier_stokes"
+version = "1.0"
+path = "comp_navier_stokes_f64"
+fatures = []
+
+# In this section the boundary conditions for the pressure and the velocity field are defined.
+[boundaries]
+[boundaries.velocity]
+[boundaries.velocity.inlet]
+def = "script"
+time_dependent = true
+value = [
+  "1.0 mm s^-1",
+  "0.0 mm s^-1",
+  "0.0 mm s^-1",
+]
+
+script = """
+{
+  let f: FP = consts::dims.non_dim(std::env("consts.f"));
+  let phase: FP = f * time.get();
+  let p_amp: FP = consts::dims.non_dim(std::env("consts.p_amp"));
+  let rho: FP = consts::dims.non_dim(std::env("consts.rho"));
+  let amp: FP = (p_amp / (rho * consts::c_value)) * consts::amp_factor;
+  let pi: FP = 3.14159265;
+
+  let mut v = SVector::<FP, DIM>::zeros();
+  v = v.index_set(0, f64::sin(2.0 * phase * pi) * amp);
+  BoundaryCondition::<FP, DIM, DIM>::dirichlet(v)
+}
+"""
+
+[boundaries.velocity.outlet]
+def = "script"
+time_dependent = true
+gradient = [
+  ["0 m s^-1", "0 m s^-1", "0 m s^-1"],
+  ["0 m s^-1", "0 m s^-1", "0 m s^-1"],
+  ["0 m s^-1", "0 m s^-1", "0 m s^-1"],
+]
+
+script = """
+{
+  let f: FP = consts::dims.non_dim(std::env("consts.f"));
+  let phase: FP = f * time.get();
+  let p_amp: FP = consts::dims.non_dim(std::env("consts.p_amp"));
+  let rho: FP = consts::dims.non_dim(std::env("consts.rho"));
+  let amp: FP = (p_amp / (rho * consts::c_value)) * consts::amp_factor;
+  let pi: FP = 3.14159265;
+
+  let shift: FP = std::env("consts.domain_length") + std::env("consts.dampen_length");
+  let mut v = SVector::<FP, DIM>::zeros();
+  v = v.index_set(0, f64::sin(2.0 * pi * f64::max(0.0, phase - shift)) * amp);
+  BoundaryCondition::<FP, DIM, DIM>::dirichlet(v)
+}
+"""
+
+# [boundaries.velocity.particle_surface]
+# def = "dirichlet"
+# value = ["0 m s^-1", "0 m s^-1", "0 m s^-1"]
+
+[boundaries.velocity.mantle]
+# NOTE: This boundary condition is overwritten by the solver.
+#       Do not change the definition of this boundary condition!
+def = "dirichlet"
+time_dependent = true
+value = [
+  "0 m s^-1",
+  "0 m s^-1",
+  "0 m s^-1",
+]
+
+script = """
+{
+  // setup dirichlet condition that changes according to a plane
+  // traveling wave.
+  let src: Field<FP, DIM, 1> = comptime { Field::zeros(fields::domain.count_boundary_faces("mantle")) };
+  let intern: std::Intern<Field<FP, DIM, 1>> = comptime { src.intern() };
+
+  let shift = suppress::phase_shift_mantle;
+  let strength = suppress::dampen_strength_mantle;
+
+  // create reference solution for traveling wave
+  let mut dampen_direction = SVector::<f64, DIM>::zeros();
+  dampen_direction = dampen_direction.index_set(0, 1.0);
+
+
+  let ref: Field<f64, 1, 1> = comptime { Field::new(fields::domain) };
+  let phase: Res<f64> = comptime { Res::new(0.0) };
+  phase <- time.get() * consts::f_value * suppress::PI * 2.0_f64;
+
+  std::print("len: ");
+  std::println(comptime { suppress::phase_shift_mantle.intern().buffer().len() });
+
+  //comptime {
+  //  ops::VecScalarAction::add(
+  //    Res::new(shift.intern().buffer().len()).into(),
+  //    shift.intern().buffer().as_device_ptr(),
+  //    phase.into(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //  )
+  //}.dispatch();
+  gpu::synchronize();
+  //comptime {
+  //  ops::VecScalarAction::max(
+  //    Res::new(ref.intern().buffer().len()).into(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //    Res::<f64>::new(0.0_f64).into(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //  )
+  //}.dispatch();
+  //gpu::synchronize();
+
+  // transform into wave
+  //comptime {
+  //    ops::VecSingleAction::sin(
+  //        Res::new(ref.intern().buffer().len()).into(),
+  //        ref.intern().buffer().as_device_ptr(),
+  //        ref.intern().buffer().as_device_ptr(),
+  //    )
+  //}.dispatch();
+  //gpu::synchronize();
+  //comptime {
+  //  let u_amp: f64 = consts::non_dim(6.75, "mm s^-1");
+  //  ops::VecScalarAction::mul(
+  //    Res::new(ref.intern().buffer().len()).into(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //    Res::new(u_amp).into(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //  )
+  //}.dispatch();
+  //gpu::synchronize();
+  //comptime {
+  //  ops::VecBinopAction::mul(
+  //    Res::new(ref.intern().buffer().len()).into(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //    strength.intern().buffer().as_device_ptr(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //  )
+  //}.dispatch();
+
+  // calc final source terms from reference scaling field
+  //comptime { src.intern() }.fill(dampen_direction);
+  //comptime {
+  //  ops::VecStrideAction::mul(
+  //    Res::<u32>::new(src.intern().buffer().len() as u32).into(),
+  //    DIM as u32,
+  //    src.intern().buffer().as_device_ptr(),
+  //    ref.intern().buffer().as_device_ptr(),
+  //    src.intern().buffer().as_device_ptr(),
+  //  )
+  //}.dispatch();
+  //gpu::synchronize();
+  
+  BoundaryCondition::<f64, DIM, DIM>::dirichlet_fixed(intern)
+}
+"""
+
+
+[boundaries.pressure]
+[boundaries.pressure.inlet]
+def = "script"
+gradient = [
+  ["0 Pa"],
+  ["0 Pa"],
+  ["0 Pa"],
+]
+time_dependent = true
+
+script = """
+{
+  // three rings for the elven kings under the sky
+  // seven for the drave lords in their halls of stone
+  // nine for the mortal men, doomed to die
+  let f: FP = consts::dims.non_dim(std::env("consts.f"));
+  let phase: FP = f * time.get();
+  let amp: FP = consts::dims.non_dim(std::env("consts.p_amp"));
+  let pi: FP = 3.14159265;
+
+  let p: FP = f64::sin(2.0 * phase * pi) * amp;
+  // let val: SVector<FP, 1> = SVector::new(p);
+  BoundaryCondition::<FP, 1, DIM>::dirichlet(SVector::<FP, 1>::new(p))
+}
+"""
+
+[boundaries.pressure.outlet]
+def = "script"
+value = [ "0 Pa" ]
+time_dependent = true
+
+script = """
+{
+  // define outward-bound boundary conditions
+  let f: FP = consts::dims.non_dim(std::env("consts.f"));
+  let phase: FP = f * time.get();
+  let amp: FP = consts::dims.non_dim(std::env("consts.p_amp"));
+  let pi: FP = 3.14159265;
+
+  // the outlet is 11 wavelengths removed from the inlet.
+  // delay the phase-shift of the outlet by 11 phases
+  let shift: FP = std::env("consts.domain_length") + std::env("consts.dampen_length");
+  let p: FP = f64::sin(2.0 * pi * f64::max(0.0, phase - shift)) * amp;
+  std::field::BoundaryCondition::<FP, 1, DIM>::dirichlet(std::math::SVector::<FP, 1>::new(p))
+}
+"""
+
+# [boundaries.pressure.particle_surface]
+# def = "von-neumann"
+# gradient = [
+#   ["0 Pa"],
+#   ["0 Pa"],
+# ]
+
+[boundaries.pressure.mantle]
+def = "von-neumann"
+gradient = [
+  ["0 Pa"],
+  ["0 Pa"],
+  ["0 Pa"],
+]
+
+
+[boundaries.density]
+[boundaries.density.inlet]
+def = "script"
+time_dependent = true
+gradient = [
+  ["0 kg m^-3"],
+  ["0 kg m^-3"],
+  ["0 kg m^-3"],
+]
+
+script = """
+{
+  let f: FP = consts::dims.non_dim(std::env("consts.f"));
+  let phase: FP = f * time.get();
+  let amp: FP = consts::dims.non_dim(std::env("consts.p_amp"));
+  let pi: FP = 3.14159265;
+
+  let p: FP = f64::sin(2.0 * phase * pi) * amp;
+  let rho: FP = consts::psi.get() * p + consts::rho_value;
+  BoundaryCondition::<FP, 1, DIM>::dirichlet(SVector::<FP, 1>::new(rho))
+}
+"""
+
+[boundaries.density.outlet]
+def = "script"
+time_dependent = true
+value = ["998.2 kg m^-3"]
+
+script = """
+{
+  let f: FP = consts::dims.non_dim(std::env("consts.f"));
+  let phase: FP = f * time.get();
+  let amp: FP = consts::dims.non_dim(std::env("consts.p_amp"));
+  let pi: FP = 3.14159265;
+
+  let shift: FP = std::env("consts.domain_length") + std::env("consts.dampen_length");
+  let p: FP = f64::sin(2.0 * pi * f64::max(0.0, phase - shift)) * amp;
+  let rho: FP = consts::psi.get() * p + consts::rho_value;
+  BoundaryCondition::<FP, 1, DIM>::dirichlet(SVector::<FP, 1>::new(rho))
+}
+"""
+
+# [boundaries.density.particle_surface]
+# def = "von-neumann"
+# gradient = [
+#   ["0 kg m^-3"],
+#   ["0 kg m^-3"],
+# ]
+
+[boundaries.density.mantle]
+def = "von-neumann"
+gradient = [
+  ["0 kg m^-3"],
+  ["0 kg m^-3"],
+  ["0 kg m^-3"],
+]
+
+
+
+# Environment variables can be read by the solver through the [std::env] and [std::env_default]
+# functions in the solver.
+[env]
+start_t = "0 s"
+end_t = "210 us"
+delta_t = "0.1 ns"
+
+output = "field.cfd"
+average = "average.cfd"
+interactive = false
+
+
+
+[env.consts]
+p = "0 Pa"
+rho = "998.2 kg m^-3"
+c = "1484 m s^-1"
+nu_shear = "2.04 mPa s"
+nu_bulk = "1.002 mPa s"
+f = "100.0 kHz"
+p_amp = "0.1 MPa"
+# absorbtion settings in multiple of wavelengths
+domain_length = 2.0
+dampen_length = 1.0
+dampen_strength = 0.0001
+dampen_exponent = "1 mm"
+
+[env.solver]
+simple_outer = 2
+simple_inner = 2
+simple_non_orth = 2
+correct_skewness = false
+simplec = true
+
+[env.solver.momentum]
+tolerance = "0.001 nm s^-1"
+lambda = 1.0
+
+[env.solver.momentum.schemes]
+gradient = "least-square"
+ddt = "euler-first"
+convection = "upwind"
+
+[env.solver.pressure]
+tolerance = "0.001 nPa"
+
+[env.solver.pressure.schemes]
+ddt = "euler-first"
+ddt_corr = "euler-first"
+convection = "linear"
+
+[env.script]
+output = "time-series/field-$time.vtk"
+average = "average/field-$time.vtk"
+
